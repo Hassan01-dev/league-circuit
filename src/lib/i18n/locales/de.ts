@@ -326,6 +326,8 @@ export const de = {
     nextRound: "Nächste Runde",
     addLobby: "Lobby hinzufügen",
     clearConfirm: "Alle Matches in dieser Phase löschen (Ergebnisse inklusive)?",
+    teamsRequired:
+      "{{registered}}/{{required}} Teams registriert — vollständiges Feld erforderlich, um Matches zu generieren.",
   },
   matches: {
     lobbyResult: "Lobby-Ergebnis",

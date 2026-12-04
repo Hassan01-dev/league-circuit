@@ -36,6 +36,12 @@ export async function generateForStage(stageId: string): Promise<GenResult> {
   if (stage.matches.length > 0) return { error: "Stage already has matches - clear them first." };
   const teamIds = stage.tournament.teams.map((t) => t.id);
   if (teamIds.length < 2) return { error: "Register at least 2 teams first." };
+  const { maxTeams } = stage.tournament;
+  if (maxTeams != null && teamIds.length < maxTeams) {
+    return {
+      error: `This tournament requires ${maxTeams} registered teams to generate matches (currently ${teamIds.length}).`,
+    };
+  }
   const settings = (stage.settings ?? {}) as { groups?: number; lobbies?: number; bestOf?: number };
   const bestOf = settings.bestOf ?? 1;
 
@@ -220,6 +226,17 @@ export async function generateKnockoutFromGroups(groupStageId: string, knockoutS
   if (knockout.matches.length > 0) return { error: "Knockout stage already has matches - clear them first." };
   if (groupStage.matches.some((m) => m.status !== "COMPLETED" && m.status !== "CANCELLED")) {
     return { error: "Finish all group matches first." };
+  }
+  const { maxTeams } = groupStage.tournament;
+  if (maxTeams != null) {
+    const activeTeamCount = await prisma.tournamentTeam.count({
+      where: { tournamentId: groupStage.tournamentId, status: { in: [...ACTIVE] } },
+    });
+    if (activeTeamCount < maxTeams) {
+      return {
+        error: `This tournament requires ${maxTeams} registered teams to generate matches (currently ${activeTeamCount}).`,
+      };
+    }
   }
 
   const qualify = ((groupStage.settings ?? {}) as { qualify?: number }).qualify ?? 2;

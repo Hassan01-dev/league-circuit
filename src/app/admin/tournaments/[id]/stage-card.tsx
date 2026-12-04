@@ -10,6 +10,7 @@ import { ConfirmButton } from "@/components/confirm-button";
 import { StageView, type StageViewData, type TeamLookup } from "@/components/stage-view";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { getServerTranslation } from "@/lib/i18n";
 
 export type StageData = StageViewData;
@@ -29,17 +30,25 @@ export async function StageCard({
   allStages,
   teamLookup,
   pointsConfig,
+  registeredTeamCount,
+  maxTeams,
 }: {
   stage: StageData;
   tournamentId: string;
   allStages: { id: string; type: string; order: number }[];
   teamLookup: TeamLookup;
   pointsConfig: unknown;
+  registeredTeamCount: number;
+  maxTeams: number | null;
 }) {
   const isElim = stage.type === "SINGLE_ELIMINATION" || stage.type === "DOUBLE_ELIMINATION";
   const hasMatches = stage.matches.length > 0;
   const groupStage = allStages.find((s) => s.type === "GROUP" && s.order < stage.order);
   const { t } = await getServerTranslation();
+  const teamsMissing = maxTeams != null && registeredTeamCount < maxTeams;
+  const teamsRequiredMsg = teamsMissing
+    ? t("stages.teamsRequired", { registered: registeredTeamCount, required: maxTeams })
+    : null;
 
   const formatKey = formatMap[stage.type];
   const localizedFormat = formatKey ? t(formatKey) : stage.type.replace(/_/g, " ").toLowerCase();
@@ -54,18 +63,29 @@ export async function StageCard({
           </CardTitle>
           <div className="flex flex-wrap gap-2">
             {!hasMatches && (
-              <ConfirmButton size="sm" action={generateStageMatches.bind(null, stage.id)}>
-                <Play className="size-3.5" /> {t("stages.generateMatches")}
-              </ConfirmButton>
+              <Tooltip>
+                <TooltipTrigger delay={150} render={<span className="inline-flex" tabIndex={0} />}>
+                  <ConfirmButton size="sm" disabled={teamsMissing} action={generateStageMatches.bind(null, stage.id)}>
+                    <Play className="size-3.5" /> {t("stages.generateMatches")}
+                  </ConfirmButton>
+                </TooltipTrigger>
+                {teamsRequiredMsg && <TooltipContent>{teamsRequiredMsg}</TooltipContent>}
+              </Tooltip>
             )}
             {!hasMatches && isElim && groupStage && (
-              <ConfirmButton
-                size="sm"
-                variant="outline"
-                action={buildKnockoutFromGroups.bind(null, groupStage.id, stage.id)}
-              >
-                <Hammer className="size-3.5" /> {t("stages.buildFromGroups")}
-              </ConfirmButton>
+              <Tooltip>
+                <TooltipTrigger delay={150} render={<span className="inline-flex" tabIndex={0} />}>
+                  <ConfirmButton
+                    size="sm"
+                    variant="outline"
+                    disabled={teamsMissing}
+                    action={buildKnockoutFromGroups.bind(null, groupStage.id, stage.id)}
+                  >
+                    <Hammer className="size-3.5" /> {t("stages.buildFromGroups")}
+                  </ConfirmButton>
+                </TooltipTrigger>
+                {teamsRequiredMsg && <TooltipContent>{teamsRequiredMsg}</TooltipContent>}
+              </Tooltip>
             )}
             {hasMatches && stage.type === "SWISS" && (
               <ConfirmButton size="sm" variant="outline" action={nextSwissRound.bind(null, stage.id)}>
@@ -89,6 +109,7 @@ export async function StageCard({
             )}
           </div>
         </div>
+        {!hasMatches && teamsRequiredMsg && <p className="text-xs text-muted-foreground">{teamsRequiredMsg}</p>}
       </CardHeader>
       <CardContent>
         <StageView

@@ -328,6 +328,8 @@ export const fr = {
     nextRound: "Round suivant",
     addLobby: "Ajouter un salon",
     clearConfirm: "Supprimer tous les matchs de cette phase (scores inclus) ?",
+    teamsRequired:
+      "{{registered}}/{{required}} équipes inscrites — l'effectif complet est requis pour générer les matchs.",
   },
   matches: {
     lobbyResult: "Résultat du salon",

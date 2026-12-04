@@ -47,7 +47,7 @@ export default async function TeamDetailPage({ params }: { params: Promise<{ id:
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
+        <Card className="overflow-visible">
           <CardHeader>
             <CardTitle>{t("teams.roster")}</CardTitle>
           </CardHeader>

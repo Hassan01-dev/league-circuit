@@ -318,6 +318,7 @@ export const en = {
     nextRound: "Next round",
     addLobby: "Add lobby",
     clearConfirm: "Delete all matches in this stage (scores included)?",
+    teamsRequired: "{{registered}}/{{required}} teams registered — full roster required to generate matches.",
   },
   matches: {
     lobbyResult: "Lobby result",

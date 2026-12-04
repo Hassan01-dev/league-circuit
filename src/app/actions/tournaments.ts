@@ -6,7 +6,7 @@ import { redirect } from "next/navigation";
 import { requireAdmin, ownsTournament } from "@/lib/auth";
 import { randomUUID } from "node:crypto";
 import { DEFAULT_BR_POINTS, DEFAULT_H2H_POINTS } from "@/lib/formats";
-import { num, opt, s, type ActionState } from "@/lib/form";
+import { isUniqueError, num, opt, s, type ActionState } from "@/lib/form";
 import type { TournamentFormat, TournamentStatus } from "@/generated/prisma/client";
 import {
   createTournament as dalCreate,

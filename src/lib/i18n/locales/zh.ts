@@ -308,6 +308,7 @@ export const zh = {
     nextRound: "下一轮",
     addLobby: "添加房间",
     clearConfirm: "清除该阶段的所有比赛（包括比分）？",
+    teamsRequired: "已注册 {{registered}}/{{required}} 支队伍——需要满员才能生成比赛。",
   },
   matches: {
     lobbyResult: "房间结果",
