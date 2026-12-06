@@ -1,295 +1,326 @@
-// LeagueCircuit schema - built for esports tournaments.
+// LeagueCircuit v2 - sport modules.
 //
-// Design notes:
-// - A Game defines how matches work (head-to-head vs battle-royale vs free-for-all).
-// - A Tournament belongs to a Game and is built from Stages (group stage, playoffs, ...).
-// - A Stage contains Matches. Brackets are modeled with self-relations on Match
-//   (winnerNext / loserNext), which covers single & double elimination.
-// - A Match has N MatchParticipants (2 for CS/Valorant, up to ~25 for a PUBG lobby).
-// - Scorecards are PlayerMatchStat rows; game-specific numbers go in the
-//   `extra` Json column instead of one column per game.
-// - Career stats for players/teams are COMPUTED from these tables at query time.
-//   ponytail: no denormalized stat counters; add materialized views if it gets slow.
+// Layout:
+//   1. SHELL (shared by every sport): User, Player, Tournament, Team, Stage, Fixture, Prize.
+//      Brackets / round robin / ladder are sport-agnostic, so they live here once.
+//   2. RULES (one settings table per sport, 1:1 with Tournament): only the knobs that make
+//      sense for that sport. GENERIC has none - just a score per fixture.
+//   3. SCORING (per sport): the detail an admin enters while the game is on. On every
+//      write the sport engine rolls it up into Fixture.scoreHome/scoreAway/winner, so
+//      brackets, standings and the public page never need to know the sport.
+//
+// Two-sided games use Side (HOME/AWAY) instead of extra Team FKs; the Fixture maps side -> team.
+// Derived stats (standings, NRR, batting/bowling figures, K/D, career stats) are computed,
+// never stored. ponytail: add materialized views if a page gets slow.
 
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
 }
 
-// connection URLs live in prisma.config.ts (Prisma 7):
-// DATABASE_URL = Supabase pooled (pgbouncer), DIRECT_URL = direct, for migrations
+// connection URLs live in prisma.config.ts (Prisma 7)
 datasource db {
   provider = "postgresql"
 }
 
-// ---------- Auth (admins only for now; spectators need no account) ----------
+// =====================================================================
+// 1. SHELL
+// =====================================================================
 
-enum UserRole {
-  ADMIN
-}
+// IDENTITY & EMAIL LINKING
+// Anyone can sign up. One account can be an organizer (owns tournaments), staff
+// (invited by email) and a participant (a Player row carries their email) at once.
+// Emails are stored lowercased (normalize in app code).
+//
+// Linking rules - only VERIFIED emails ever link, otherwise anyone could sign up
+// with someone else's address and inherit their admin access:
+//   - adding a player/staff with an email -> set userId right away if a verified User has it
+//   - user verifies email (or signs in with Google) -> claim every Player and
+//     TournamentStaff row with that email and userId = null
+// "My tournaments" = owned + staff rows + Player.userId -> roster -> team -> tournament.
 
 model User {
-  id           String       @id @default(uuid(7)) @db.Uuid
-  email        String       @unique
-  name         String
-  passwordHash String? // null for Google-only accounts (set via password reset)
-  googleId     String?      @unique // Google OAuth subject, set on sign-in/link
-  avatarUrl    String?
-  role         UserRole     @default(ADMIN)
-  createdAt    DateTime     @default(now())
-  updatedAt    DateTime     @updatedAt
-  tournaments  Tournament[]
-  teams        Team[]
-  players      Player[]
+  id              String    @id @default(uuid(7)) @db.Uuid
+  email           String    @unique
+  emailVerifiedAt DateTime? // set by verify link or Google sign-in; gates all linking
+  name            String
+  passwordHash    String? // null for Google-only accounts
+  googleId        String?   @unique
+  avatarUrl       String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
-  tenantTournaments Tournament[] @relation("TenantTournaments")
-  tenantTeams       Team[]       @relation("TenantTeams")
-  tenantPlayers     Player[]     @relation("TenantPlayers")
+  tournaments   Tournament[]
+  library       Player[]           @relation("PlayerLibrary")
+  playerRecords Player[]           @relation("PlayerAccount") // every organizer's record of me
+  staffRoles    TournamentStaff[]
+  follows       TournamentFollow[]
+  announcements Announcement[]
 }
 
-// ---------- Games ----------
-
-enum GameKind {
-  HEAD_TO_HEAD // 2 sides per match: CS, Dota, Valorant
-  BATTLE_ROYALE // many teams per match, placement + kills: PUBG, Fortnite
-  FREE_FOR_ALL // many individual entrants per match
-}
-
-model Game {
-  id       String   @id @default(uuid(7)) @db.Uuid
-  name     String
-  slug     String   @unique
-  kind     GameKind
-  teamSize Int? // players per team (1 = solo game); null = flexible
-  iconUrl  String? // cloudinary
-
-  // default scoring for BATTLE_ROYALE, copied onto tournaments as a starting point
-  // e.g. { "placementPoints": [10,6,5,4,3,2,1], "killPoints": 1 }
-  defaultPointsConfig Json?
-
-  createdAt   DateTime            @default(now())
-  tournaments Tournament[]
-  profiles    PlayerGameProfile[]
-}
-
-// ---------- Players & Teams ----------
-
-// names are deliberately NOT unique - two players can share a name; emails
-// live only on User (admins), players don't log in
+// Organizer's player library: reused across that organizer's tournaments.
+// Each organizer keeps their own record of a person (so organizer A can't rename
+// B's players); the shared email/userId ties all of them to one account, which
+// is what makes cross-organizer career stats and "my tournaments" work.
 model Player {
   id        String   @id @default(uuid(7)) @db.Uuid
+  ownerId   String   @db.Uuid
   name      String
-  nickname  String?
-  avatarUrl String? // cloudinary
-  country   String?
-  bio       String?
+  nickname  String? // IGN for esports
+  photoUrl  String? // cloudinary
+  email     String? // optional; adding a known email reuses the existing library row
+  userId    String?  @db.Uuid // set once the email is claimed by a verified account
   createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
 
-  createdById String @db.Uuid
-  createdBy   User   @relation(fields: [createdById], references: [id])
+  owner User  @relation("PlayerLibrary", fields: [ownerId], references: [id], onDelete: Cascade)
+  user  User? @relation("PlayerAccount", fields: [userId], references: [id], onDelete: SetNull)
 
-  tenantId String @db.Uuid
-  tenant   User   @relation("TenantPlayers", fields: [tenantId], references: [id])
+  rosters        TeamPlayer[]
+  lineups        Lineup[]
+  playerOfMatch  Fixture[]
+  prizes         Prize[]
+  brStats        BrPlayerResult[]
+  pubgTdmStats   PubgTdmPlayerStat[]
+  codmStats      CodmPlayerStat[]
+  csStats        CsPlayerStat[]
+  dotaStats      DotaPlayerStat[]
+  footballEvents FootballEvent[]     @relation("FootballEventPlayer")
+  footballAssist FootballEvent[]     @relation("FootballEventRelated")
+  ballsFaced     CricketBall[]       @relation("BallStriker")
+  ballsNonStrike CricketBall[]       @relation("BallNonStriker")
+  ballsBowled    CricketBall[]       @relation("BallBowler")
+  ballsFielded   CricketBall[]       @relation("BallFielder")
 
-  gameProfiles PlayerGameProfile[]
-  memberships  TeamMember[]
-  matchStats   PlayerMatchStat[]
-
-  @@index([tenantId])
+  @@unique([ownerId, email]) // nulls don't collide in Postgres
+  @@index([email])
+  @@index([userId])
 }
 
-// per-game identity: IGN, rank, game-specific extras
-model PlayerGameProfile {
-  id         String  @id @default(uuid(7)) @db.Uuid
-  playerId   String  @db.Uuid
-  gameId     String  @db.Uuid
-  inGameName String
-  inGameId   String?
-  rank       String?
-  extra      Json? // game-specific fields (role, main agent, rank tier, ...)
-
-  player Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
-  game   Game   @relation(fields: [gameId], references: [id], onDelete: Cascade)
-
-  @@unique([playerId, gameId])
-}
-
-enum TeamRole {
-  CAPTAIN
-  PLAYER
-  SUBSTITUTE
-  COACH
-}
-
-model Team {
-  id        String   @id @default(uuid(7)) @db.Uuid
-  name      String
-  tag       String? // short code shown in brackets, e.g. "NAVI"
-  logoUrl   String? // cloudinary
-  country   String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  createdById String @db.Uuid
-  createdBy   User   @relation(fields: [createdById], references: [id])
-
-  tenantId String @db.Uuid
-  tenant   User   @relation("TenantTeams", fields: [tenantId], references: [id])
-
-  members       TeamMember[]
-  registrations TournamentTeam[]
-
-  @@index([tenantId])
-}
-
-model TeamMember {
-  id       String   @id @default(uuid(7)) @db.Uuid
-  teamId   String   @db.Uuid
-  playerId String   @db.Uuid
-  role     TeamRole @default(PLAYER)
-  joinedAt DateTime @default(now())
-
-  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
-  player Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
-
-  @@unique([teamId, playerId])
-}
-
-// ---------- Tournaments ----------
-
-enum TournamentFormat {
-  SINGLE_ELIMINATION
-  DOUBLE_ELIMINATION
-  ROUND_ROBIN
-  SWISS
-  GROUPS_KNOCKOUT // group stage feeding a bracket
-  POINTS_RACE // BR-style: series of lobbies, leaderboard by points
+enum Sport {
+  PUBG
+  CODM
+  CS2 // also covers CS:GO
+  DOTA2
+  CRICKET
+  FOOTBALL
+  GENERIC // any sport: teams + one score per fixture
 }
 
 enum TournamentStatus {
   DRAFT
-  REGISTRATION
   LIVE
   COMPLETED
-  CANCELLED
 }
 
 model Tournament {
   id          String           @id @default(uuid(7)) @db.Uuid
+  slug        String           @unique // random UUID - share link is the only way in
+  ownerId     String           @db.Uuid
+  sport       Sport
   name        String
-  slug        String           @unique // public URL: /t/[slug] - a random UUID, so links are share-only
-  description String?
-  gameId      String           @db.Uuid
-  format      TournamentFormat
   status      TournamentStatus @default(DRAFT)
-  bannerUrl   String? // cloudinary
-  prizePool   String? // free text: "$1,000", "PKR 50k + gear"
-  rules       String?
+  description String?
+  rules       String? // free-text house rules shown to spectators
+  bannerUrl   String?
+  location    String? // physical venue, or server region for esports
   startAt     DateTime?
   endAt       DateTime?
-  maxTeams    Int?
-  teamSize    Int? // overrides Game.teamSize if set
 
-  // scoring knobs, e.g. BR: { "placementPoints": [...], "killPoints": 1 }
-  // or H2H league: { "win": 3, "draw": 1, "loss": 0 }
-  pointsConfig Json?
+  // money - all optional; prize total = sum(Prize.amount)
+  currency String? // ISO code, e.g. "PKR", "USD"
+  entryFee Decimal? @db.Decimal(12, 2)
 
-  createdById String   @db.Uuid
-  createdBy   User     @relation(fields: [createdById], references: [id])
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  // league points for two-sided sports (defaults set per sport at creation: football 3/1/0, cricket 2/1/0)
+  pointsWin      Int @default(3)
+  pointsDraw     Int @default(1)
+  pointsLoss     Int @default(0)
+  pointsNoResult Int @default(1) // abandoned / rained-off
 
-  tenantId String @db.Uuid
-  tenant   User   @relation("TenantTournaments", fields: [tenantId], references: [id])
+  registrationOpen Boolean @default(false) // teams can self-register via public link (land as PENDING)
 
-  game   Game             @relation(fields: [gameId], references: [id])
-  stages Stage[]
-  teams  TournamentTeam[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  @@index([tenantId])
+  owner         User               @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  staff         TournamentStaff[]
+  follows       TournamentFollow[]
+  announcements Announcement[]
+  teams         Team[]
+  stages        Stage[]
+  fixtures      Fixture[]
+  prizes        Prize[]
+
+  // exactly one of these exists, matching `sport` (none for GENERIC)
+  pubg     PubgSettings?
+  codm     CodmSettings?
+  cs       CsSettings?
+  dota     DotaSettings?
+  cricket  CricketSettings?
+  football FootballSettings?
+
+  @@index([ownerId])
 }
 
-enum RegistrationStatus {
-  PENDING
-  CONFIRMED
-  CHECKED_IN
-  ELIMINATED
-  DISQUALIFIED
-  WITHDRAWN
+// Owner is NOT a staff row (Tournament.ownerId). Only the owner can delete the
+// tournament or manage staff.
+enum StaffRole {
+  ADMIN // edit everything: teams, fixtures, settings, prizes, scores
+  SCORER // enter scores only (e.g. a cricket scorer at the ground)
 }
 
-// a team's entry in a tournament (solo games register a 1-player team)
-model TournamentTeam {
-  id           String             @id @default(uuid(7)) @db.Uuid
-  tournamentId String             @db.Uuid
-  teamId       String             @db.Uuid
-  seed         Int?
-  status       RegistrationStatus @default(CONFIRMED)
-  finalRank    Int? // filled when the tournament completes
+// invited by email; works before the invitee has an account (claimed on verification)
+model TournamentStaff {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  tournamentId String    @db.Uuid
+  email        String
+  userId       String?   @db.Uuid
+  role         StaffRole @default(ADMIN)
+  invitedAt    DateTime  @default(now())
 
-  tournament   Tournament         @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
-  team         Team               @relation(fields: [teamId], references: [id])
-  groups       GroupTeam[]
-  participants MatchParticipant[]
-  wonMatches   Match[]            @relation("MatchWinner")
+  tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  user       User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
 
-  @@unique([tournamentId, teamId])
+  @@unique([tournamentId, email])
+  @@index([email])
+  @@index([userId])
 }
 
-// ---------- Stages, Groups, Matches ----------
+// logged-in viewers can save a tournament to their dashboard (viewing never needs an account)
+model TournamentFollow {
+  userId       String   @db.Uuid
+  tournamentId String   @db.Uuid
+  createdAt    DateTime @default(now())
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+
+  @@id([userId, tournamentId])
+}
+
+// organizer posts shown on the public page ("Match 3 delayed 10 min", room ID drops)
+model Announcement {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  tournamentId String   @db.Uuid
+  authorId     String?  @db.Uuid
+  body         String
+  createdAt    DateTime @default(now())
+
+  tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  author     User?      @relation(fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@index([tournamentId, createdAt])
+}
+
+enum TeamStatus {
+  PENDING // self-registered, waiting for organizer approval
+  APPROVED
+}
+
+// Teams belong to one tournament (create inline, no separate library to manage).
+// Solo games (PUBG solo, 1v1) = team of one.
+model Team {
+  id           String     @id @default(uuid(7)) @db.Uuid
+  tournamentId String     @db.Uuid
+  name         String
+  tag          String? // short code, e.g. "NAVI"
+  logoUrl      String?
+  status       TeamStatus @default(APPROVED)
+  feePaid      Boolean    @default(false)
+  contact      String? // captain phone/discord from registration; admin-only
+  createdAt    DateTime   @default(now())
+
+  tournament   Tournament   @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  roster       TeamPlayer[]
+  stageEntries StageEntry[]
+  homeFixtures Fixture[]    @relation("HomeTeam")
+  awayFixtures Fixture[]    @relation("AwayTeam")
+  brResults    BrResult[]
+  prizes       Prize[]
+
+  @@index([tournamentId])
+}
+
+enum RosterRole {
+  CAPTAIN
+  PLAYER
+  SUBSTITUTE
+}
+
+model TeamPlayer {
+  teamId   String     @db.Uuid
+  playerId String     @db.Uuid
+  role     RosterRole @default(PLAYER)
+  number   Int? // shirt number
+
+  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  player Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@id([teamId, playerId])
+}
 
 enum StageType {
-  GROUP // round robin inside groups
-  ROUND_ROBIN
-  SINGLE_ELIMINATION
-  DOUBLE_ELIMINATION
-  SWISS
-  LEADERBOARD // BR points race: a series of lobbies, ranked by total points
+  SINGLE_MATCH // friendly / one-off: one fixture, no bracket
+  ROUND_ROBIN // everyone plays everyone (legs=2 for home & away)
+  GROUPS // round robin inside groups, top N advance
+  SINGLE_ELIM
+  DOUBLE_ELIM
+  LADDER // "stairs": lowest seeds play, winner climbs to face the next seed
+  SWISS // N rounds, each round pairs teams on the same record; next round generated when one finishes
+  LEADERBOARD // battle royale points race over many lobbies
 }
 
 model Stage {
-  id           String    @id @default(uuid(7)) @db.Uuid
-  tournamentId String    @db.Uuid
-  name         String // "Group Stage", "Playoffs", "Grand Finals"
-  type         StageType
-  order        Int // 1, 2, 3... display & progression order
-  settings     Json? // { "bestOf": 3, "qualifyCount": 2, "rounds": 5, ... }
+  id              String    @id @default(uuid(7)) @db.Uuid
+  tournamentId    String    @db.Uuid
+  order           Int
+  name            String // "Group Stage", "Playoffs"
+  type            StageType
+  legs            Int       @default(1) // round robin: 2 = home & away
+  bestOf          Int       @default(1) // series length for esports fixtures in this stage
+  finalBestOf     Int? // e.g. Bo5 grand final
+  groupCount      Int?
+  advancePerGroup Int?
+  thirdPlace      Boolean   @default(false) // bronze match in single elim
+  swissRounds     Int? // default ceil(log2(teams))
 
-  tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
-  groups     Group[]
-  matches    Match[]
+  tournament Tournament   @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  entries    StageEntry[]
+  fixtures   Fixture[]
+  brMatches  BrMatch[]
 
   @@unique([tournamentId, order])
 }
 
-model Group {
-  id      String @id @default(uuid(7)) @db.Uuid
-  stageId String @db.Uuid
-  name    String // "Group A"
+model StageEntry {
+  stageId      String  @db.Uuid
+  teamId       String  @db.Uuid
+  group        String? // "A", "B"
+  seed         Int?
+  pointsAdjust Int     @default(0) // deductions/bonuses applied to standings
 
-  stage   Stage       @relation(fields: [stageId], references: [id], onDelete: Cascade)
-  teams   GroupTeam[]
-  matches Match[]
+  stage Stage @relation(fields: [stageId], references: [id], onDelete: Cascade)
+  team  Team  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@id([stageId, teamId])
 }
 
-model GroupTeam {
-  id               String @id @default(uuid(7)) @db.Uuid
-  groupId          String @db.Uuid
-  tournamentTeamId String @db.Uuid
-
-  group Group          @relation(fields: [groupId], references: [id], onDelete: Cascade)
-  team  TournamentTeam @relation(fields: [tournamentTeamId], references: [id], onDelete: Cascade)
-
-  @@unique([groupId, tournamentTeamId])
+enum Side {
+  HOME
+  AWAY
 }
 
-enum MatchStatus {
-  PENDING // participants not yet known (waiting on bracket)
+enum FixtureStatus {
+  PENDING // teams not known yet (waiting on bracket)
   SCHEDULED
   LIVE
   COMPLETED
-  CANCELLED
+}
+
+enum FixtureOutcome {
+  DECIDED // `winner` is set
+  DRAW
+  NO_RESULT // abandoned / rained off
+  WALKOVER // `winner` is set, nothing was played
 }
 
 enum BracketSide {
@@ -298,97 +329,498 @@ enum BracketSide {
   GRAND_FINAL
 }
 
-model Match {
-  id       String       @id @default(uuid(7)) @db.Uuid
-  stageId  String       @db.Uuid
-  groupId  String?      @db.Uuid
-  name     String? // "Grand Final", "Semi-final 1"; usually derived from round
-  round    Int? // round number within the stage
-  position Int? // order within the round (bracket slot / lobby number)
-  bestOf   Int          @default(1)
-  status   MatchStatus  @default(PENDING)
-  bracket  BracketSide? // set for double-elimination stages
+// Every two-sided game in every sport. Battle royale lobbies use BrMatch instead.
+model Fixture {
+  id           String        @id @default(uuid(7)) @db.Uuid
+  tournamentId String        @db.Uuid
+  stageId      String        @db.Uuid
+  round        Int           @default(1)
+  position     Int           @default(1)
+  group        String?
+  bracket      BracketSide?
+  label        String? // "Final", "Semi-final 1"
+  status       FixtureStatus @default(SCHEDULED)
+  bestOf       Int           @default(1)
+  scheduledAt  DateTime?
+  completedAt  DateTime? // timelines / "results by day" charts
+  venue        String?
+  streamUrl    String?
 
-  scheduledAt DateTime?
-  startedAt   DateTime?
-  completedAt DateTime?
-  venue       String? // map name or server region
-  lobbyInfo   Json? // { "roomId": "...", "password": "..." } shown to admins
-  notes       String?
+  homeTeamId String? @db.Uuid
+  awayTeamId String? @db.Uuid
 
-  // bracket wiring: where the winner/loser goes next (slot = participant slot to fill)
-  winnerNextMatchId String? @db.Uuid
-  winnerNextSlot    Int?
-  loserNextMatchId  String? @db.Uuid // used by double elimination
-  loserNextSlot     Int?
-  winnerNextMatch   Match?  @relation("WinnerNext", fields: [winnerNextMatchId], references: [id])
-  winnerFeeders     Match[] @relation("WinnerNext")
-  loserNextMatch    Match?  @relation("LoserNext", fields: [loserNextMatchId], references: [id])
-  loserFeeders      Match[] @relation("LoserNext")
+  // roll-up written by the sport engine (generic sport: entered directly)
+  scoreHome   Int? // goals / runs / maps won / points
+  scoreAway   Int?
+  summaryHome String? // display line, e.g. "185/6 (19.4)"
+  summaryAway String?
+  outcome     FixtureOutcome?
+  winner      Side?
+  resultNote  String? // "won by 5 wickets", "won 4-3 on penalties"
 
-  winnerId String?         @db.Uuid // null for BR lobbies where "winner" is just placement 1
-  winner   TournamentTeam? @relation("MatchWinner", fields: [winnerId], references: [id])
+  playerOfMatchId String? @db.Uuid
 
-  stage        Stage              @relation(fields: [stageId], references: [id], onDelete: Cascade)
-  group        Group?             @relation(fields: [groupId], references: [id])
-  participants MatchParticipant[]
-  games        MatchGame[]
-  playerStats  PlayerMatchStat[]
+  // bracket wiring (slot 1 = home, 2 = away)
+  nextFixtureId      String? @db.Uuid
+  nextSlot           Int?
+  loserNextFixtureId String? @db.Uuid
+  loserNextSlot      Int?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tournament    Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  stage         Stage      @relation(fields: [stageId], references: [id], onDelete: Cascade)
+  homeTeam      Team?      @relation("HomeTeam", fields: [homeTeamId], references: [id], onDelete: SetNull)
+  awayTeam      Team?      @relation("AwayTeam", fields: [awayTeamId], references: [id], onDelete: SetNull)
+  playerOfMatch Player?    @relation(fields: [playerOfMatchId], references: [id], onDelete: SetNull)
+  next          Fixture?   @relation("WinnerNext", fields: [nextFixtureId], references: [id], onDelete: SetNull)
+  feeders       Fixture[]  @relation("WinnerNext")
+  loserNext     Fixture?   @relation("LoserNext", fields: [loserNextFixtureId], references: [id], onDelete: SetNull)
+  loserFeeders  Fixture[]  @relation("LoserNext")
+
+  lineups        Lineup[]
+  pubgTdmRounds  PubgTdmRound[]
+  codmMaps       CodmMap[]
+  csMaps         CsMap[]
+  dotaGames      DotaGame[]
+  football       FootballMatch?
+  footballEvents FootballEvent[]
+  cricket        CricketMatch?
+  innings        CricketInnings[]
 
   @@index([stageId, round])
+  @@index([tournamentId])
 }
 
-// one row per team in a match: 2 rows for CS/Valorant, up to ~25 for a PUBG lobby
-model MatchParticipant {
-  id               String  @id @default(uuid(7)) @db.Uuid
-  matchId          String  @db.Uuid
-  tournamentTeamId String  @db.Uuid
-  slot             Int // 1/2 for head-to-head; lobby slot for BR
-  score            Int     @default(0) // series score (maps won) or match score (goals, runs)
-  placement        Int? // BR finish position
-  points           Float? // tournament points earned (placement + kills, or win/draw/loss)
-  isWinner         Boolean @default(false)
-  extra            Json? // game-specific summary (per-side breakdown, total kills, ...)
+// who actually played a fixture (physical sports; optional for esports)
+model Lineup {
+  fixtureId String  @db.Uuid
+  playerId  String  @db.Uuid
+  side      Side
+  starter   Boolean @default(true) // false = on the bench
+  order     Int? // cricket batting order
 
-  match Match          @relation(fields: [matchId], references: [id], onDelete: Cascade)
-  team  TournamentTeam @relation(fields: [tournamentTeamId], references: [id])
+  fixture Fixture @relation(fields: [fixtureId], references: [id], onDelete: Cascade)
+  player  Player  @relation(fields: [playerId], references: [id], onDelete: Cascade)
 
-  @@unique([matchId, tournamentTeamId])
-  @@unique([matchId, slot])
+  @@id([fixtureId, playerId])
 }
 
-// a game inside a series (map 1/2/3 of a Bo3) or a lobby round inside a BR match
-model MatchGame {
-  id      String  @id @default(uuid(7)) @db.Uuid
-  matchId String  @db.Uuid
-  number  Int // 1-based
-  map     String?
-  // per-team result keyed by tournamentTeamId:
-  // { "<teamId>": { "score": 16, "placement": 3, "kills": 12 }, ... }
-  results Json?
+// cash and/or item prizes, plus awards (MVP, top fragger) with amount 0
+model Prize {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  tournamentId String    @db.Uuid
+  place        Int? // 1, 2, 3... null for special awards
+  label        String // "Champion", "MVP", "Most kills"
+  amount       Decimal?  @db.Decimal(12, 2)
+  reward       String? // non-cash: "Gaming headset"
+  teamId       String?   @db.Uuid // filled when awarded
+  playerId     String?   @db.Uuid
+  paidAt       DateTime?
 
-  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  team       Team?      @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  player     Player?    @relation(fields: [playerId], references: [id], onDelete: SetNull)
 
-  @@unique([matchId, number])
+  @@index([tournamentId])
 }
 
-// scorecard row: one player's line in one match (optionally per game of a series)
-model PlayerMatchStat {
-  id         String @id @default(uuid(7)) @db.Uuid
-  matchId    String @db.Uuid
-  playerId   String @db.Uuid
-  gameNumber Int    @default(0) // 0 = whole match; 1..n = per series game
+// =====================================================================
+// 2 + 3. SPORT MODULES
+// =====================================================================
 
-  kills   Int?
-  deaths  Int?
-  assists Int?
-  damage  Float?
-  score   Float? // generic score/rating
-  extra   Json? // game-specific: { "goals": 2 } / { "objectives": 3 }
+// ---------- Battle royale lobbies (shared by PUBG BR and CODM BR) ----------
+// ponytail: one table set because the scoring is literally identical; the rules
+// (placement points, kill points) come from PubgSettings / CodmSettings.
 
-  match  Match  @relation(fields: [matchId], references: [id], onDelete: Cascade)
+model BrMatch {
+  id           String        @id @default(uuid(7)) @db.Uuid
+  stageId      String        @db.Uuid
+  number       Int // match 1, 2, 3...
+  map          String? // "Erangel", "Isolated"
+  status       FixtureStatus @default(SCHEDULED)
+  scheduledAt  DateTime?
+  completedAt  DateTime?
+  roomId       String? // custom room credentials - shown only to staff + logged-in
+  roomPassword String? // players on this tournament's rosters, never on the public page
+
+  stage   Stage      @relation(fields: [stageId], references: [id], onDelete: Cascade)
+  results BrResult[]
+
+  @@unique([stageId, number])
+}
+
+model BrResult {
+  id        String @id @default(uuid(7)) @db.Uuid
+  matchId   String @db.Uuid
+  teamId    String @db.Uuid
+  placement Int? // null = didn't play / not entered yet
+  kills     Int    @default(0) // team total (sum of player kills when those are entered)
+  penalty   Int    @default(0) // points deducted for rule breaks
+  // points = placementPoints[placement-1] + kills * killPoints - penalty (computed)
+
+  match   BrMatch          @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  team    Team             @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  players BrPlayerResult[]
+
+  @@unique([matchId, teamId])
+}
+
+model BrPlayerResult {
+  resultId String @db.Uuid
+  playerId String @db.Uuid
+  kills    Int    @default(0)
+  assists  Int?
+  damage   Int?
+
+  result BrResult @relation(fields: [resultId], references: [id], onDelete: Cascade)
+  player Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@id([resultId, playerId])
+}
+
+// ---------- PUBG ----------
+
+enum PubgMode {
+  BATTLE_ROYALE // official style: lobbies, placement + kill points
+  TDM // fun / office style: head-to-head team deathmatch
+}
+
+model PubgSettings {
+  tournamentId String   @id @db.Uuid
+  mode         PubgMode @default(BATTLE_ROYALE)
+  teamSize     Int      @default(4) // 1 solo, 2 duo, 4 squad
+
+  // BR: placementPoints[0] = 1st place. Its length = how many top places score.
+  placementPoints Int[]    @default([10, 6, 5, 4, 3, 2, 1, 1])
+  killPoints      Int      @default(1)
+  teamsPerLobby   Int      @default(16)
+  maps            String[] @default(["Erangel", "Miramar", "Sanhok"])
+
+  // TDM
+  killLimit    Int @default(40)
+  timeLimitMin Int @default(10)
+
+  tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+}
+
+// one TDM round inside a Bo-N fixture
+model PubgTdmRound {
+  id        String  @id @default(uuid(7)) @db.Uuid
+  fixtureId String  @db.Uuid
+  number    Int
+  map       String? // "Warehouse", "Hangar"
+  killsHome Int     @default(0)
+  killsAway Int     @default(0)
+
+  fixture Fixture             @relation(fields: [fixtureId], references: [id], onDelete: Cascade)
+  stats   PubgTdmPlayerStat[]
+
+  @@unique([fixtureId, number])
+}
+
+model PubgTdmPlayerStat {
+  roundId  String @db.Uuid
+  playerId String @db.Uuid
+  kills    Int    @default(0)
+  deaths   Int    @default(0)
+
+  round  PubgTdmRound @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  player Player       @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@id([roundId, playerId])
+}
+
+// ---------- Call of Duty: Mobile ----------
+
+enum CodmMode {
+  BATTLE_ROYALE
+  MULTIPLAYER // 5v5 series with mode rotation
+}
+
+enum CodmMpMode {
+  HARDPOINT
+  SEARCH_AND_DESTROY
+  CONTROL
+  DOMINATION
+  TEAM_DEATHMATCH
+}
+
+model CodmSettings {
+  tournamentId String   @id @db.Uuid
+  mode         CodmMode @default(MULTIPLAYER)
+  teamSize     Int      @default(5)
+
+  // MP: mode for map 1, 2, 3... of a series (official CDL-style rotation by default)
+  modeRotation CodmMpMode[] @default([HARDPOINT, SEARCH_AND_DESTROY, CONTROL, HARDPOINT, SEARCH_AND_DESTROY])
+  mapPool      String[]     @default([])
+
+  // BR (same meaning as PubgSettings)
+  placementPoints Int[]    @default([10, 6, 5, 4, 3, 2, 1, 1])
+  killPoints      Int      @default(1)
+  teamsPerLobby   Int      @default(25)
+  maps            String[] @default(["Isolated", "Blackout"])
+
+  tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+}
+
+model CodmMap {
+  id        String     @id @default(uuid(7)) @db.Uuid
+  fixtureId String     @db.Uuid
+  number    Int
+  mode      CodmMpMode
+  mapName   String?
+  scoreHome Int        @default(0) // HP points / S&D rounds / kills
+  scoreAway Int        @default(0)
+
+  fixture Fixture          @relation(fields: [fixtureId], references: [id], onDelete: Cascade)
+  stats   CodmPlayerStat[]
+
+  @@unique([fixtureId, number])
+}
+
+model CodmPlayerStat {
+  mapId    String @db.Uuid
+  playerId String @db.Uuid
+  kills    Int    @default(0)
+  deaths   Int    @default(0)
+  assists  Int    @default(0)
+
+  map    CodmMap @relation(fields: [mapId], references: [id], onDelete: Cascade)
+  player Player  @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@id([mapId, playerId])
+}
+
+// ---------- Counter-Strike 2 / CS:GO ----------
+
+model CsSettings {
+  tournamentId String   @id @db.Uuid
+  roundsToWin  Int      @default(13) // 13 = MR12, 16 = MR15 (CS:GO)
+  overtime     Boolean  @default(true) // false = ties allowed at 12-12
+  mapPool      String[] @default(["Ancient", "Anubis", "Dust2", "Inferno", "Mirage", "Nuke", "Train"])
+  mapVeto      Boolean  @default(true) // track who picked each map
+
+  tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+}
+
+model CsMap {
+  id        String  @id @default(uuid(7)) @db.Uuid
+  fixtureId String  @db.Uuid
+  number    Int
+  mapName   String?
+  pickedBy  Side? // null = decider
+  scoreHome Int     @default(0) // rounds
+  scoreAway Int     @default(0)
+
+  fixture Fixture        @relation(fields: [fixtureId], references: [id], onDelete: Cascade)
+  stats   CsPlayerStat[]
+
+  @@unique([fixtureId, number])
+}
+
+model CsPlayerStat {
+  mapId    String @db.Uuid
+  playerId String @db.Uuid
+  kills    Int    @default(0)
+  deaths   Int    @default(0)
+  assists  Int    @default(0)
+  adr      Float?
+
+  map    CsMap  @relation(fields: [mapId], references: [id], onDelete: Cascade)
   player Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
 
-  @@unique([matchId, playerId, gameNumber])
-  @@index([playerId])
+  @@id([mapId, playerId])
+}
+
+// ---------- Dota 2 ----------
+
+model DotaSettings {
+  tournamentId String  @id @db.Uuid
+  trackHeroes  Boolean @default(true)
+
+  tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+}
+
+// Bo2 group fixtures can end 1-1 -> Fixture.outcome = DRAW
+model DotaGame {
+  id          String @id @default(uuid(7)) @db.Uuid
+  fixtureId   String @db.Uuid
+  number      Int
+  radiant     Side   @default(HOME) // which team played Radiant
+  winner      Side?
+  durationMin Int?
+  killsHome   Int?
+  killsAway   Int?
+
+  fixture Fixture          @relation(fields: [fixtureId], references: [id], onDelete: Cascade)
+  stats   DotaPlayerStat[]
+
+  @@unique([fixtureId, number])
+}
+
+model DotaPlayerStat {
+  gameId   String  @db.Uuid
+  playerId String  @db.Uuid
+  hero     String?
+  kills    Int     @default(0)
+  deaths   Int     @default(0)
+  assists  Int     @default(0)
+  netWorth Int?
+
+  game   DotaGame @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  player Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@id([gameId, playerId])
+}
+
+// ---------- Football ----------
+
+model FootballSettings {
+  tournamentId   String  @id @db.Uuid
+  playersPerSide Int     @default(11) // 5/7/11-a-side
+  halfMinutes    Int     @default(45)
+  extraTime      Boolean @default(false) // knockouts: extra time before penalties
+  penalties      Boolean @default(true) // knockouts: shootout on a draw
+  maxSubs        Int?
+
+  tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+}
+
+model FootballMatch {
+  fixtureId String  @id @db.Uuid
+  extraTime Boolean @default(false)
+  pensHome  Int?
+  pensAway  Int?
+
+  fixture Fixture @relation(fields: [fixtureId], references: [id], onDelete: Cascade)
+}
+
+enum FootballEventType {
+  GOAL
+  PENALTY_GOAL
+  OWN_GOAL // side = team credited with the goal; player is from the other team
+  PENALTY_MISS
+  YELLOW
+  RED
+  SUB // player = on, relatedPlayer = off
+}
+
+// score is derived from GOAL/PENALTY_GOAL/OWN_GOAL rows; player is optional
+// so a quick friendly can just tap "+1 goal" for a side
+model FootballEvent {
+  id              String            @id @default(uuid(7)) @db.Uuid
+  fixtureId       String            @db.Uuid
+  side            Side
+  type            FootballEventType
+  minute          Int?
+  playerId        String?           @db.Uuid
+  relatedPlayerId String?           @db.Uuid // assist, or player subbed off
+  createdAt       DateTime          @default(now())
+
+  fixture       Fixture @relation(fields: [fixtureId], references: [id], onDelete: Cascade)
+  player        Player? @relation("FootballEventPlayer", fields: [playerId], references: [id], onDelete: SetNull)
+  relatedPlayer Player? @relation("FootballEventRelated", fields: [relatedPlayerId], references: [id], onDelete: SetNull)
+
+  @@index([fixtureId])
+}
+
+// ---------- Cricket ----------
+
+model CricketSettings {
+  tournamentId      String  @id @db.Uuid
+  oversPerInnings   Int     @default(20)
+  playersPerSide    Int     @default(11)
+  ballsPerOver      Int     @default(6)
+  maxOversPerBowler Int? // null = no limit (T20 default UI fills oversPerInnings / 5)
+  wideRuns          Int     @default(1)
+  noBallRuns        Int     @default(1)
+  freeHit           Boolean @default(true) // ball after a no-ball is a free hit
+  lastManStands     Boolean @default(false) // tape-ball / office rule
+  superOver         Boolean @default(true) // tie in knockouts -> super over
+
+  tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+}
+
+enum TossDecision {
+  BAT
+  BOWL
+}
+
+model CricketMatch {
+  fixtureId    String        @id @db.Uuid
+  tossWinner   Side?
+  tossDecision TossDecision?
+  overs        Int? // reduced-overs match (rain); null = settings default
+
+  fixture Fixture @relation(fields: [fixtureId], references: [id], onDelete: Cascade)
+}
+
+model CricketInnings {
+  id          String  @id @default(uuid(7)) @db.Uuid
+  fixtureId   String  @db.Uuid
+  number      Int // 1, 2; super over = 3, 4
+  battingSide Side
+  isSuperOver Boolean @default(false)
+  closed      Boolean @default(false) // all out / overs done / target reached / declared
+  // ponytail: current striker/bowler is derived from the last ball; the scorer UI
+  // asks for openers + bowler before ball one. Add pointer columns if spectators need it pre-ball.
+
+  fixture Fixture       @relation(fields: [fixtureId], references: [id], onDelete: Cascade)
+  balls   CricketBall[]
+
+  @@unique([fixtureId, number])
+}
+
+enum CricketExtra {
+  NONE
+  WIDE
+  NO_BALL
+  PENALTY // 5 penalty runs awarded to the batting side
+  DEAD_BALL // logged for the timeline; no runs, doesn't count
+}
+
+enum CricketWicket {
+  BOWLED
+  CAUGHT
+  LBW
+  RUN_OUT
+  STUMPED
+  HIT_WICKET
+  RETIRED_HURT // not out; batter can return
+  RETIRED_OUT
+  OTHER // obstructing, timed out, handled ball...
+}
+
+// One row per delivery. Scorecard, partnerships, fall of wickets, overs, economy,
+// run rate, required rate, who's on strike - all derived from these rows.
+// Undo = delete the last row.
+model CricketBall {
+  id                  String         @id @default(uuid(7)) @db.Uuid
+  inningsId           String         @db.Uuid
+  seq                 Int // 1, 2, 3... in delivery order
+  over                Int // 0-based over this ball belongs to
+  strikerId           String         @db.Uuid
+  nonStrikerId        String         @db.Uuid
+  bowlerId            String         @db.Uuid
+  batRuns             Int            @default(0) // runs off the bat
+  boundary            Boolean        @default(false) // 4/6 reached the rope (vs. all-run)
+  extra               CricketExtra   @default(NONE)
+  extraRuns           Int            @default(0) // wide / no-ball / penalty runs, incl. runs run off a wide (all charged as wides)
+  byes                Int            @default(0) // byes or leg-byes run (on a legal ball OR a no-ball) - NOT charged to the bowler
+  legBye              Boolean        @default(false) // true = `byes` are leg-byes
+  isFreeHit           Boolean        @default(false)
+  wicket              CricketWicket?
+  dismissedNonStriker Boolean        @default(false) // run-out at the non-striker's end
+  fielderId           String?        @db.Uuid // catcher / run-out / keeper
+  createdAt           DateTime       @default(now())
+
+  innings    CricketInnings @relation(fields: [inningsId], references: [id], onDelete: Cascade)
+  striker    Player         @relation("BallStriker", fields: [strikerId], references: [id])
+  nonStriker Player         @relation("BallNonStriker", fields: [nonStrikerId], references: [id])
+  bowler     Player         @relation("BallBowler", fields: [bowlerId], references: [id])
+  fielder    Player?        @relation("BallFielder", fields: [fielderId], references: [id], onDelete: SetNull)
+
+  @@unique([inningsId, seq])
 }

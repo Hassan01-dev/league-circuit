@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { LayoutDashboard } from "lucide-react";
-import { getAdmin } from "@/lib/auth";
+import { getUser } from "@/lib/auth";
 import { Logo } from "@/components/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,7 @@ import { getServerTranslation } from "@/lib/i18n";
 import { LanguageSelector } from "@/components/language-selector";
 
 export default async function MarketingLayout({ children }: { children: React.ReactNode }) {
-  const admin = await getAdmin();
+  const admin = await getUser();
   const { t } = await getServerTranslation();
 
   const footerLinks = [

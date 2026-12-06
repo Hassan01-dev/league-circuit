@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { getAdmin } from "@/lib/auth";
+import { getUser } from "@/lib/auth";
 import { login } from "@/app/actions/auth";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { AuthCard } from "@/components/auth-card";
@@ -25,7 +25,7 @@ const OAUTH_ERRORS: Record<string, string> = {
 };
 
 export default async function LoginPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
-  if (await getAdmin()) redirect("/admin");
+  if (await getUser()) redirect("/admin");
   const { error } = await searchParams;
   const { t } = await getServerTranslation();
 

@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { createSession, verifyToken } from "@/lib/auth";
+import { createSession, markEmailVerified, verifyToken } from "@/lib/auth";
 import { sendEmail, SENDERS, welcomeEmail } from "@/lib/email";
 import { isUniqueError } from "@/lib/form";
 
@@ -62,7 +62,12 @@ export async function GET(req: NextRequest) {
   if (!user && claims.email && claims.email_verified) {
     const byEmail = await prisma.user.findUnique({ where: { email: claims.email.toLowerCase() } });
     if (byEmail) {
-      user = await prisma.user.update({ where: { id: byEmail.id }, data: { googleId: claims.sub } });
+      user = await prisma.user.update({
+        where: { id: byEmail.id },
+        // unverified password account with this address may have been pre-registered by
+        // someone else - Google just proved ownership, so drop that password
+        data: { googleId: claims.sub, ...(byEmail.emailVerifiedAt ? {} : { passwordHash: null }) },
+      });
     }
   }
   if (!user) {
@@ -78,6 +83,9 @@ export async function GET(req: NextRequest) {
     void sendEmail(user.email, welcomeEmail(user.name, req.nextUrl.origin), { from: SENDERS.onboarding });
   }
 
+  if (!user.emailVerifiedAt && claims.email_verified && claims.email?.toLowerCase() === user.email) {
+    await markEmailVerified(user.id);
+  }
   await createSession(user.id);
   return NextResponse.redirect(new URL("/admin", req.url));
 }

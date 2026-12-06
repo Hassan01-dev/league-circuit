@@ -9,14 +9,13 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "postinstall": "prisma generate",
-    "seed": "tsx prisma/seed.ts",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "tsx --test src/lib/*.test.ts",
+    "test": "tsx --test \"src/**/*.test.ts\"",
+    "check:engine": "tsx --require ./scripts/server-only-stub.cjs scripts/engine-check.ts",
+    "check:pages": "tsx --require ./scripts/server-only-stub.cjs scripts/render-check.ts",
     "dev:relay": "npm run socket",
-    "seed:pmgo": "tsx prisma/seeds/pmgo2026s1.ts",
-    "seed:demo": "npm run seed && npm run seed:pmgo",
     "socket": "cd sockets && deno task dev"
   },
   "dependencies": {

@@ -1,7 +1,7 @@
-// Pure pairing/bracket math - no DB access. Actions in src/app/actions/stages.ts
-// turn these into Match rows.
+// Pure pairing/bracket math - no DB access. src/lib/tournament/generate.ts
+// turns these into Fixture rows.
 
-export type Pair = [string, string]; // [teamA, teamB] tournamentTeamIds
+export type Pair = [string, string]; // [home, away] team ids
 
 // ---- round robin (circle method) ----
 
@@ -45,6 +45,7 @@ export interface BracketMatch {
   round: number;
   position: number;
   bracket: "UPPER" | "LOWER" | "GRAND_FINAL" | null;
+  label?: string;
   // initial participants by slot (1|2) for round 1; undefined = TBD/bye
   slots?: { slot: number; teamId: string }[];
   winnerNextKey?: string;
@@ -54,7 +55,7 @@ export interface BracketMatch {
 }
 
 // teamIds must be ordered by seed (best first)
-export function singleElimination(teamIds: string[], withBracketSide = false): BracketMatch[] {
+export function singleElimination(teamIds: string[], withBracketSide = false, thirdPlace = false): BracketMatch[] {
   const size = bracketSize(teamIds.length);
   const order = seedOrder(size);
   const rounds = Math.log2(size);
@@ -80,8 +81,49 @@ export function singleElimination(teamIds: string[], withBracketSide = false): B
           if (teamId) m.slots.push({ slot, teamId });
         }
       }
+      if (!withBracketSide) m.label = roundLabel(rounds - r, p);
       matches.push(m);
     }
+  }
+  if (thirdPlace && rounds >= 2) {
+    for (const m of matches) {
+      if (m.round === rounds - 1) {
+        m.loserNextKey = "3P";
+        m.loserNextSlot = (m.position % 2) + 1;
+      }
+    }
+    matches.push({ key: "3P", round: rounds, position: 1, bracket: null, label: "Third place" });
+  }
+  return matches;
+}
+
+function roundLabel(fromFinal: number, p: number) {
+  if (fromFinal === 0) return "Final";
+  if (fromFinal === 1) return `Semi-final ${p + 1}`;
+  if (fromFinal === 2) return `Quarter-final ${p + 1}`;
+  return undefined;
+}
+
+// "stairs": seeds best first. Bottom two play; each winner meets the next seed up,
+// and the top seed waits in the final. n teams -> n-1 fixtures, one per round.
+export function ladder(teamIds: string[]): BracketMatch[] {
+  const n = teamIds.length;
+  const matches: BracketMatch[] = [];
+  for (let r = 1; r <= n - 1; r++) {
+    const waiting = teamIds[n - 1 - r]; // the seed that enters this round
+    const m: BracketMatch = {
+      key: `S${r}`,
+      round: r,
+      position: 0,
+      bracket: null,
+      label: r === n - 1 ? "Final" : `Step ${r}`,
+      slots: r === 1 ? [{ slot: 1, teamId: waiting }, { slot: 2, teamId: teamIds[n - 1] }] : [{ slot: 1, teamId: waiting }],
+    };
+    if (r < n - 1) {
+      m.winnerNextKey = `S${r + 1}`;
+      m.winnerNextSlot = 2;
+    }
+    matches.push(m);
   }
   return matches;
 }
@@ -150,28 +192,3 @@ export function swissPairings(
 export function pairKey(a: string, b: string) {
   return [a, b].sort().join("|");
 }
-
-// ---- battle royale points ----
-
-export interface BrPointsConfig {
-  placementPoints: number[]; // index 0 = 1st place
-  killPoints: number;
-}
-
-export const DEFAULT_BR_POINTS: BrPointsConfig = {
-  placementPoints: [10, 6, 5, 4, 3, 2, 1, 1, 0, 0],
-  killPoints: 1,
-};
-
-export function brPoints(config: BrPointsConfig, placement: number | null, kills: number) {
-  const placePts = placement ? (config.placementPoints[placement - 1] ?? 0) : 0;
-  return placePts + kills * config.killPoints;
-}
-
-export interface H2hPointsConfig {
-  win: number;
-  draw: number;
-  loss: number;
-}
-
-export const DEFAULT_H2H_POINTS: H2hPointsConfig = { win: 3, draw: 1, loss: 0 };

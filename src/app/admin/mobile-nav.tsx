@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Gamepad2, GitPullRequest, LayoutDashboard, Menu, Trophy, User, UserCog, Users } from "lucide-react";
+import { GitPullRequest, LayoutDashboard, Menu, UserCog, Plus } from "lucide-react";
 import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -15,10 +15,7 @@ export function AdminMobileNav() {
 
   const nav = [
     { href: "/admin", label: t("common.dashboard"), icon: LayoutDashboard },
-    { href: "/admin/tournaments", label: t("common.tournaments"), icon: Trophy },
-    { href: "/admin/teams", label: t("common.teams"), icon: Users },
-    { href: "/admin/players", label: t("common.players"), icon: User },
-    { href: "/admin/games", label: t("common.games"), icon: Gamepad2 },
+    { href: "/admin/tournaments/new", label: "New tournament", icon: Plus },
     { href: "/admin/profile", label: t("common.profile"), icon: UserCog },
     { href: "/open-source", label: t("common.openSource"), icon: GitPullRequest },
   ];

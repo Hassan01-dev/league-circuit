@@ -1,6 +1,6 @@
 import Link from "next/link";
-import { Gamepad2, GitPullRequest, LayoutDashboard, LogOut, Trophy, User, UserCog, Users } from "lucide-react";
-import { requireAdmin } from "@/lib/auth";
+import { GitPullRequest, LayoutDashboard, LogOut, User, UserCog, Plus } from "lucide-react";
+import { requireUser } from "@/lib/auth";
 import { Logo } from "@/components/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { AdminMobileNav } from "./mobile-nav";
@@ -10,15 +10,12 @@ import { getServerTranslation } from "@/lib/i18n";
 import { LanguageSelector } from "@/components/language-selector";
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
-  const admin = await requireAdmin();
+  const admin = await requireUser();
   const { t } = await getServerTranslation();
 
   const nav = [
     { href: "/admin", label: t("common.dashboard"), icon: LayoutDashboard },
-    { href: "/admin/tournaments", label: t("common.tournaments"), icon: Trophy },
-    { href: "/admin/teams", label: t("common.teams"), icon: Users },
-    { href: "/admin/players", label: t("common.players"), icon: User },
-    { href: "/admin/games", label: t("common.games"), icon: Gamepad2 },
+    { href: "/admin/tournaments/new", label: "New tournament", icon: Plus },
     { href: "/admin/profile", label: t("common.profile"), icon: UserCog },
     { href: "/open-source", label: t("common.openSource"), icon: GitPullRequest },
   ];

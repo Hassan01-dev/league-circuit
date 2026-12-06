@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { NextResponse } from "next/server";
-import { getAdmin } from "@/lib/auth";
+import { getUser } from "@/lib/auth";
 
 // accepts the separate vars or the dashboard's single CLOUDINARY_URL
 // (cloudinary://<api_key>:<api_secret>@<cloud_name>)
@@ -44,7 +44,7 @@ async function saveLocally(file: File) {
 
 // signed Cloudinary upload via REST - no SDK needed
 export async function POST(req: Request) {
-  if (!(await getAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!(await getUser())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const form = await req.formData();
   const file = form.get("file");

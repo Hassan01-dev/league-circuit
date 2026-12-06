@@ -1,24 +1,17 @@
-import { listGames } from "@/lib/dal/games";
-import { NewTournamentForm } from "./new-tournament-form";
-import { getServerTranslation } from "@/lib/i18n";
+import { requireUser } from "@/lib/auth";
+import { NewTournamentForm } from "./form";
 
-export async function generateMetadata() {
-  const { t } = await getServerTranslation();
-  return { title: t("common.newTournament") };
-}
+export const metadata = { title: "New tournament" };
 
 export default async function NewTournamentPage() {
-  const games = await listGames();
-  const { t } = await getServerTranslation();
-
+  await requireUser();
   return (
-    <div className="space-y-6">
-      <h1 className="text-2xl font-semibold">{t("common.newTournament")}</h1>
-      {games.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t("tournaments.addGameFirst")}</p>
-      ) : (
-        <NewTournamentForm games={games} />
-      )}
+    <div className="max-w-3xl space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold">New tournament</h1>
+        <p className="text-sm text-muted-foreground">Pick a sport - you only see the rules that matter for it.</p>
+      </div>
+      <NewTournamentForm />
     </div>
   );
 }

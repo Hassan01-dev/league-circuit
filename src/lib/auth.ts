@@ -2,6 +2,7 @@ import "server-only";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { cache } from "react";
 import { prisma } from "@/lib/prisma";
 
 export { hashPassword, verifyPassword } from "@/lib/password";
@@ -38,7 +39,7 @@ export function verifyToken<T>(token: string | undefined): T | null {
   return payload;
 }
 
-// ---- admin session ----
+// ---- session (any signed-up user: organizer, staff, participant or viewer) ----
 
 export async function createSession(userId: string) {
   const token = sign({ uid: userId, exp: Date.now() + SESSION_DAYS * 86400_000 });
@@ -55,17 +56,57 @@ export async function destroySession() {
   (await cookies()).delete(SESSION_COOKIE);
 }
 
-export async function getAdmin() {
+export const getUser = cache(async () => {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   const payload = verifyToken<{ uid: string }>(token);
   if (!payload) return null;
   return prisma.user.findUnique({ where: { id: payload.uid } });
+});
+
+export async function requireUser() {
+  const user = await getUser();
+  if (!user) redirect("/login");
+  return user;
 }
 
-export async function requireAdmin() {
-  const admin = await getAdmin();
-  if (!admin) redirect("/login");
-  return admin;
+// ---- email verification + linking ----
+
+export function signVerifyToken(user: { id: string; email: string }) {
+  // bound to the address: changing email invalidates old links
+  return sign({ uid: user.id, purpose: "verify", email: user.email, exp: Date.now() + 3 * 86400_000 });
+}
+
+export async function verifyEmailToken(token: string | undefined) {
+  const payload = verifyToken<{ uid: string; purpose: string; email: string }>(token);
+  if (!payload || payload.purpose !== "verify") return null;
+  const user = await prisma.user.findUnique({ where: { id: payload.uid } });
+  if (!user || user.email !== payload.email) return null;
+  return markEmailVerified(user.id);
+}
+
+// Verified email -> claim every player record and staff invite carrying it.
+// Never call this for an unverified address (see schema notes).
+export async function markEmailVerified(userId: string) {
+  const user = await prisma.user.update({
+    where: { id: userId },
+    data: { emailVerifiedAt: new Date() },
+  });
+  await claimEmail(user.id, user.email);
+  return user;
+}
+
+export async function claimEmail(userId: string, email: string) {
+  await prisma.$transaction([
+    prisma.player.updateMany({ where: { email, userId: null }, data: { userId } }),
+    prisma.tournamentStaff.updateMany({ where: { email, userId: null }, data: { userId } }),
+  ]);
+}
+
+// user id for an email, only if that account is verified - used when adding players/staff
+export async function verifiedUserIdFor(email: string | null) {
+  if (!email) return null;
+  const u = await prisma.user.findUnique({ where: { email }, select: { id: true, emailVerifiedAt: true } });
+  return u?.emailVerifiedAt ? u.id : null;
 }
 
 // ---- password reset tokens ----
@@ -97,28 +138,4 @@ export async function appUrl() {
   const h = await headers();
   const proto = h.get("x-forwarded-proto") ?? "http";
   return `${proto}://${h.get("host")}`;
-}
-
-// ---- ownership: with open registration, organizers only manage their own events ----
-// Uses tenantId (= admin.id) for all tenant-owned entities.
-
-export async function ownsTournament(tournamentId: string) {
-  const admin = await requireAdmin();
-  const tournament = await prisma.tournament.findUnique({ where: { id: tournamentId } });
-  if (!tournament || tournament.tenantId !== admin.id) return null;
-  return { admin, tournament };
-}
-
-export async function ownsTeam(teamId: string) {
-  const admin = await requireAdmin();
-  const team = await prisma.team.findUnique({ where: { id: teamId } });
-  if (!team || team.tenantId !== admin.id) return null;
-  return { admin, team };
-}
-
-export async function ownsPlayer(playerId: string) {
-  const admin = await requireAdmin();
-  const player = await prisma.player.findUnique({ where: { id: playerId } });
-  if (!player || player.tenantId !== admin.id) return null;
-  return { admin, player };
 }

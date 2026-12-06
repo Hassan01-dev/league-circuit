@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { getAdmin } from "@/lib/auth";
+import { getUser } from "@/lib/auth";
 import { register } from "@/app/actions/auth";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { AuthCard } from "@/components/auth-card";
@@ -19,7 +19,7 @@ export async function generateMetadata() {
 }
 
 export default async function RegisterPage() {
-  if (await getAdmin()) redirect("/admin");
+  if (await getUser()) redirect("/admin");
   const { t } = await getServerTranslation();
 
   return (

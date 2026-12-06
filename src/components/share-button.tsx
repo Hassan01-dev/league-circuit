@@ -5,7 +5,8 @@ import { Check, Share2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 
-export function ShareButton() {
+// copies `path` (or the current page) as an absolute link
+export function ShareButton({ path, label = "Share" }: { path?: string; label?: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <Button
@@ -13,7 +14,7 @@ export function ShareButton() {
       size="sm"
       onClick={async () => {
         try {
-          await navigator.clipboard.writeText(window.location.href);
+          await navigator.clipboard.writeText(path ? new URL(path, window.location.origin).href : window.location.href);
           setCopied(true);
           toast.success("Link copied - share it with your spectators");
           setTimeout(() => setCopied(false), 2000);
@@ -23,7 +24,7 @@ export function ShareButton() {
       }}
     >
       {copied ? <Check className="size-3.5 text-chart-3" /> : <Share2 className="size-3.5" />}
-      Share
+      {label}
     </Button>
   );
 }

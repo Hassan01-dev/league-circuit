@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { getAdmin, signToken } from "@/lib/auth";
+import { getUser, signToken } from "@/lib/auth";
 
 // Step 1 of the OAuth code flow: send the user to Google's consent screen.
 // ?mode=link attaches Google to the signed-in account instead of signing in.
@@ -10,7 +10,7 @@ export async function GET(req: NextRequest) {
   const mode = req.nextUrl.searchParams.get("mode") === "link" ? "link" : "login";
   let uid: string | undefined;
   if (mode === "link") {
-    const admin = await getAdmin();
+    const admin = await getUser();
     if (!admin) return NextResponse.redirect(new URL("/login", req.url));
     uid = admin.id;
   }

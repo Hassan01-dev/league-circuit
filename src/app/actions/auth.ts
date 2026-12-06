@@ -8,12 +8,14 @@ import {
   createSession,
   destroySession,
   hashPassword,
-  requireAdmin,
+  markEmailVerified,
+  requireUser,
   signResetToken,
+  signVerifyToken,
   verifyPassword,
   verifyResetToken,
 } from "@/lib/auth";
-import { resetPasswordEmail, sendEmail, SENDERS, welcomeEmail } from "@/lib/email";
+import { resetPasswordEmail, sendEmail, SENDERS, verifyEmail } from "@/lib/email";
 import { isUniqueError, s, type ActionState } from "@/lib/form";
 
 export async function login(_prev: ActionState, formData: FormData): Promise<ActionState> {
@@ -46,9 +48,21 @@ export async function register(_prev: ActionState, formData: FormData): Promise<
     if (isUniqueError(e)) return { error: "An account with that email already exists - sign in instead." };
     throw e;
   }
-  void sendEmail(email, welcomeEmail(name, await appUrl()), { from: SENDERS.onboarding });
+  await sendVerification(user);
   await createSession(user.id);
   redirect("/admin");
+}
+
+async function sendVerification(user: { id: string; name: string; email: string }) {
+  const url = `${await appUrl()}/verify-email?token=${encodeURIComponent(signVerifyToken(user))}`;
+  void sendEmail(user.email, verifyEmail(user.name, url), { from: SENDERS.onboarding });
+}
+
+export async function resendVerification(): Promise<ActionState> {
+  const user = await requireUser();
+  if (user.emailVerifiedAt) return { ok: true };
+  await sendVerification(user);
+  return { ok: true };
 }
 
 export async function logout() {
@@ -78,6 +92,8 @@ export async function resetPassword(token: string, _prev: ActionState, formData:
   if (!user) return { error: "This reset link is invalid or has expired - request a new one." };
 
   await prisma.user.update({ where: { id: user.id }, data: { passwordHash: hashPassword(password) } });
+  // the reset link arrived by email, so the address is proven
+  if (!user.emailVerifiedAt) await markEmailVerified(user.id);
   await createSession(user.id);
   redirect("/admin");
 }
@@ -85,7 +101,7 @@ export async function resetPassword(token: string, _prev: ActionState, formData:
 // ---- profile ----
 
 export async function updateProfile(_prev: ActionState, formData: FormData): Promise<ActionState> {
-  const admin = await requireAdmin();
+  const admin = await requireUser();
   const name = s(formData, "name");
   if (!name) return { error: "Name is required." };
   await prisma.user.update({ where: { id: admin.id }, data: { name } });
@@ -94,7 +110,7 @@ export async function updateProfile(_prev: ActionState, formData: FormData): Pro
 }
 
 export async function changePassword(_prev: ActionState, formData: FormData): Promise<ActionState> {
-  const admin = await requireAdmin();
+  const admin = await requireUser();
   const next = s(formData, "newPassword");
   if (next.length < 8) return { error: "New password must be at least 8 characters." };
   if (next !== s(formData, "confirm")) return { error: "Passwords don't match." };
@@ -106,7 +122,7 @@ export async function changePassword(_prev: ActionState, formData: FormData): Pr
 }
 
 export async function unlinkGoogle(): Promise<ActionState> {
-  const admin = await requireAdmin();
+  const admin = await requireUser();
   if (!admin.passwordHash) return { error: "Set a password first, or you'd be locked out." };
   await prisma.user.update({ where: { id: admin.id }, data: { googleId: null } });
   revalidatePath("/admin/profile");

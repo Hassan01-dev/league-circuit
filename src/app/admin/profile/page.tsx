@@ -1,5 +1,5 @@
 import { CheckCircle2, Link2 } from "lucide-react";
-import { requireAdmin } from "@/lib/auth";
+import { requireUser } from "@/lib/auth";
 import { changePassword, unlinkGoogle, updateProfile } from "@/app/actions/auth";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { ConfirmButton } from "@/components/confirm-button";
@@ -20,7 +20,7 @@ export default async function ProfilePage({
 }: {
   searchParams: Promise<{ linked?: string; error?: string }>;
 }) {
-  const admin = await requireAdmin();
+  const admin = await requireUser();
   const { linked, error } = await searchParams;
   const { t } = await getServerTranslation();
 

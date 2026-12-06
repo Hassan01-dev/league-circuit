@@ -1,82 +1,120 @@
 import Link from "next/link";
-import { Gamepad2, Plus, Trophy, User, Users } from "lucide-react";
-import { requireAdmin } from "@/lib/auth";
+import { Eye, MailWarning, Plus, Shield, Trophy, User } from "lucide-react";
+import { requireUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { SPORTS } from "@/lib/sports/meta";
+import { resendVerification } from "@/app/actions/auth";
+import { ConfirmButton } from "@/components/confirm-button";
 import { StatusBadge } from "@/components/status-badge";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { getServerTranslation } from "@/lib/i18n";
-import { countTournaments, getRecentTournaments } from "@/lib/dal/tournaments";
-import { countTeams } from "@/lib/dal/teams";
-import { countPlayers } from "@/lib/dal/players";
-import { countGames } from "@/lib/dal/games";
 
-export default async function AdminDashboard() {
-  const admin = await requireAdmin();
-  const { t } = await getServerTranslation();
+export const metadata = { title: "Dashboard" };
 
-  const [tournaments, teams, players, games, recent] = await Promise.all([
-    countTournaments(admin.id),
-    countTeams(admin.id),
-    countPlayers(admin.id),
-    countGames(),
-    getRecentTournaments(admin.id, 5),
+type Row = { id: string; slug: string; name: string; sport: keyof typeof SPORTS; status: string; startAt: Date | null };
+
+export default async function Dashboard() {
+  const user = await requireUser();
+
+  const [owned, staffed, playing, following] = await Promise.all([
+    prisma.tournament.findMany({ where: { ownerId: user.id }, orderBy: { createdAt: "desc" } }),
+    prisma.tournamentStaff.findMany({ where: { userId: user.id }, include: { tournament: true } }),
+    // every organizer's record of me -> rosters -> tournaments
+    prisma.teamPlayer.findMany({
+      where: { player: { userId: user.id }, team: { tournament: { status: { not: "DRAFT" } } } },
+      include: { team: { include: { tournament: true } } },
+      orderBy: { team: { tournament: { createdAt: "desc" } } },
+    }),
+    prisma.tournamentFollow.findMany({
+      where: { userId: user.id, tournament: { status: { not: "DRAFT" } } },
+      include: { tournament: true },
+      orderBy: { createdAt: "desc" },
+    }),
   ]);
 
-  const stats = [
-    { label: t("common.tournaments"), value: tournaments, icon: Trophy, href: "/admin/tournaments" },
-    { label: t("common.teams"), value: teams, icon: Users, href: "/admin/teams" },
-    { label: t("common.players"), value: players, icon: User, href: "/admin/players" },
-    { label: t("common.games"), value: games, icon: Gamepad2, href: "/admin/games" },
+  const organizing = [
+    ...owned.map((t) => ({ t, role: "Owner" })),
+    ...staffed.map((s) => ({ t: s.tournament, role: s.role === "ADMIN" ? "Admin" : "Scorer" })),
   ];
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">{t("common.dashboard")}</h1>
+    <div className="max-w-4xl space-y-8">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">Hi, {user.name.split(" ")[0]}</h1>
+          <p className="text-sm text-muted-foreground">Tournaments you run, play in and follow.</p>
+        </div>
         <Button nativeButton={false} render={<Link href="/admin/tournaments/new" />}>
-          <Plus className="size-4" /> {t("common.newTournament")}
+          <Plus className="size-4" /> New tournament
         </Button>
       </div>
 
-      <div className="stagger grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {stats.map(({ label, value, icon: Icon, href }) => (
-          <Link key={label} href={href}>
-            <Card className="card-lift">
-              <CardContent className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-muted-foreground">{label}</p>
-                  <p className="text-3xl font-semibold tabular-nums">{value}</p>
-                </div>
-                <Icon className="size-6 text-primary" />
-              </CardContent>
-            </Card>
-          </Link>
-        ))}
-      </div>
+      {!user.emailVerifiedAt && (
+        <Card className="border-chart-4/40 bg-chart-4/5">
+          <CardContent className="flex flex-wrap items-center gap-3">
+            <MailWarning className="size-5 text-chart-4" />
+            <p className="flex-1 text-sm">
+              Confirm <span className="font-medium">{user.email}</span> to see tournaments you&apos;ve been added to and to
+              send invites to players and staff.
+            </p>
+            <ConfirmButton variant="outline" size="sm" action={resendVerification}>
+              Resend email
+            </ConfirmButton>
+          </CardContent>
+        </Card>
+      )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{t("common.recentTournaments")}</CardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-2">
-          {recent.length === 0 && <p className="text-sm text-muted-foreground">{t("common.emptyTournaments")}</p>}
-          {recent.map((tItem) => (
-            <Link
-              key={tItem.id}
-              href={`/admin/tournaments/${tItem.id}`}
-              className="flex items-center justify-between rounded-md border px-4 py-3 text-sm transition-colors hover:border-primary"
-            >
-              <div>
-                <p className="font-medium">{tItem.name}</p>
-                <p className="text-xs text-muted-foreground">
-                  {tItem.game.name} · {tItem._count.teams} {t("common.teams").toLowerCase()}
-                </p>
-              </div>
-              <StatusBadge status={tItem.status} />
-            </Link>
+      <Section title="Organizing" icon={Shield} empty="Create your first tournament - it takes a minute.">
+        {organizing.map(({ t, role }) => (
+          <TRow key={t.id} t={t} href={`/admin/tournaments/${t.id}`} meta={role} />
+        ))}
+      </Section>
+
+      <Section title="Playing" icon={User} empty="When an organizer adds you to a team with this email, it shows up here.">
+        {playing.map((tp) => (
+          <TRow key={tp.teamId} t={tp.team.tournament} href={`/t/${tp.team.tournament.slug}`} meta={tp.team.name} />
+        ))}
+      </Section>
+
+      {following.length > 0 && (
+        <Section title="Following" icon={Eye} empty="">
+          {following.map((f) => (
+            <TRow key={f.tournamentId} t={f.tournament} href={`/t/${f.tournament.slug}`} />
           ))}
-        </CardContent>
-      </Card>
+        </Section>
+      )}
     </div>
+  );
+}
+
+function Section({ title, icon: Icon, empty, children }: { title: string; icon: typeof Trophy; empty: string; children: React.ReactNode[] }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <Icon className="size-4 text-primary" /> {title}
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        {children.length ? (
+          <div className="divide-y rounded-lg border">{children}</div>
+        ) : (
+          <p className="py-6 text-center text-sm text-muted-foreground">{empty}</p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function TRow({ t, href, meta }: { t: Row; href: string; meta?: string }) {
+  return (
+    <Link href={href} className="flex items-center gap-3 px-3 py-2.5 text-sm transition-colors hover:bg-muted/40">
+      <Trophy className="size-4 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1 truncate font-medium">{t.name}</span>
+      <Badge variant="outline" className="hidden sm:inline-flex">{SPORTS[t.sport].short}</Badge>
+      {meta && <span className="hidden truncate text-xs text-muted-foreground sm:inline">{meta}</span>}
+      <StatusBadge status={t.status} />
+    </Link>
   );
 }

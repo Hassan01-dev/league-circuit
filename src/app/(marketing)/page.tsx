@@ -3,7 +3,7 @@ import { BarChart3, GitBranch, Lock, Radio, ShieldCheck, Swords, Trophy, UserPlu
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { getAdmin } from "@/lib/auth";
+import { getUser } from "@/lib/auth";
 import { getServerTranslation } from "@/lib/i18n";
 
 const features = [
@@ -24,7 +24,7 @@ const steps = [
 ];
 
 export default async function LandingPage() {
-  const admin = await getAdmin();
+  const admin = await getUser();
   const { t } = await getServerTranslation();
 
   return (

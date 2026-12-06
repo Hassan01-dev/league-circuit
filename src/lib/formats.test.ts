@@ -6,8 +6,7 @@ import {
   doubleElimination,
   swissPairings,
   pairKey,
-  brPoints,
-  DEFAULT_BR_POINTS,
+  ladder,
   seedOrder,
 } from "./formats";
 
@@ -81,8 +80,19 @@ test("swiss avoids rematches when possible", () => {
   assert.equal(pairs.length, 2);
 });
 
-test("br points", () => {
-  assert.equal(brPoints(DEFAULT_BR_POINTS, 1, 7), 17);
-  assert.equal(brPoints(DEFAULT_BR_POINTS, 15, 3), 3); // beyond table -> 0 placement pts
-  assert.equal(brPoints(DEFAULT_BR_POINTS, null, 4), 4);
+test("ladder: bottom seeds start, top seed waits in the final", () => {
+  const m = ladder(["s1", "s2", "s3", "s4"]);
+  assert.equal(m.length, 3);
+  assert.deepEqual(m[0].slots?.map((x) => x.teamId), ["s3", "s4"]);
+  assert.equal(m[0].winnerNextKey, "S2");
+  assert.deepEqual(m[2].slots?.map((x) => x.teamId), ["s1"]);
+  assert.equal(m[2].label, "Final");
+});
+
+test("single elim with third place: semi losers feed the bronze match", () => {
+  const m = singleElimination(["a", "b", "c", "d"], false, true);
+  const semis = m.filter((x) => x.round === 1);
+  assert.ok(semis.every((x) => x.loserNextKey === "3P"));
+  assert.deepEqual(semis.map((x) => x.loserNextSlot).sort(), [1, 2]);
+  assert.equal(m.find((x) => x.round === 2 && x.position === 0)?.label, "Final");
 });

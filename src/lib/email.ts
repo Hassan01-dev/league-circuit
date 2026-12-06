@@ -56,8 +56,8 @@ export function welcomeEmail(name: string, appUrl: string) {
   return {
     subject: "Welcome to LeagueCircuit 🏆",
     html: shell(
-      `Welcome, ${name}!`,
-      `<p>Your organizer account is ready. Here's how to run your first tournament:</p>
+      `Welcome, ${esc(name)}!`,
+      `<p>Your account is ready. Here's how to run your first tournament:</p>
        <ol style="padding-left:18px;margin:12px 0;">
          <li>Add teams and players (or let the roster picker create them on the fly)</li>
          <li>Create a tournament - pick a game and format, everything else is optional</li>
@@ -74,7 +74,7 @@ export function resetPasswordEmail(name: string, resetUrl: string) {
     subject: "Reset your LeagueCircuit password",
     html: shell(
       "Reset your password",
-      `<p>Hi ${name},</p>
+      `<p>Hi ${esc(name)},</p>
        <p>Someone (hopefully you) asked to reset the password for this account. The link below is valid for <strong>1 hour</strong> and works once:</p>
        ${button(resetUrl, "Choose a new password")}
        <p>If you didn't request this, you can safely ignore this email - your password stays unchanged.</p>`,
@@ -142,8 +142,48 @@ export async function sendEmail(
   }
 }
 
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+export function verifyEmail(name: string, url: string) {
+  return {
+    subject: "Confirm your email for LeagueCircuit",
+    html: shell(
+      "Confirm your email",
+      `<p>Hi ${esc(name)},</p>
+       <p>Confirm this address to see every tournament you've been added to - as a player or as staff.</p>
+       ${button(url, "Confirm email")}
+       <p>The link is valid for 3 days.</p>`,
+    ),
+  };
+}
+
+// user-supplied names (organizer, tournament, team) are escaped: these go to third parties
+export function staffInviteEmail(inviter: string, tournament: string, role: string, url: string) {
+  return {
+    subject: `You've been added to run ${tournament}`,
+    html: shell(
+      "You're on the organizing team",
+      `<p><strong style="color:#ffffff;">${esc(inviter)}</strong> added you as <strong>${esc(role.toLowerCase())}</strong> of <strong style="color:#ffffff;">${esc(tournament)}</strong>.</p>
+       <p>Sign in (or sign up) with this email address to manage it.</p>
+       ${button(url, "Open LeagueCircuit")}`,
+    ),
+  };
+}
+
+export function playerAddedEmail(tournament: string, team: string, url: string) {
+  return {
+    subject: `You're playing in ${tournament}`,
+    html: shell(
+      "You've been added to a team",
+      `<p>You're on <strong style="color:#ffffff;">${esc(team)}</strong> in <strong style="color:#ffffff;">${esc(tournament)}</strong>.</p>
+       <p>Sign up with this email address to see your fixtures, stats and every tournament you play in.</p>
+       ${button(url, "View tournament")}`,
+    ),
+  };
+}
+
 export function contactFormEmail(name: string, email: string, message: string) {
-  const safe = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const safe = esc;
   return {
     subject: `Contact form: ${name}`,
     html: shell(
