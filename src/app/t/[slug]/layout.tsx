@@ -1,11 +1,15 @@
 import Image from "next/image";
 import Link from "next/link";
-import { CalendarDays, MapPin, Settings2, Trophy } from "lucide-react";
+import { CalendarDays, Crown, MapPin, Medal, Settings2, Trophy } from "lucide-react";
 import { getAccess } from "@/lib/access";
 import { prisma } from "@/lib/prisma";
 import { formatMoney } from "@/lib/money";
 import { SPORTS } from "@/lib/sports/meta";
 import { tournamentSocketKey } from "@/lib/socket-crypto";
+import { podium } from "@/lib/tournament/podium";
+import { settingsOf } from "@/lib/tournament/queries";
+import { moduleFor } from "@/sports/registry";
+import { EntityAvatar } from "@/components/entity-avatar";
 import { LiveRefresh } from "@/components/live-refresh";
 import { Logo } from "@/components/logo";
 import { ShareButton } from "@/components/share-button";
@@ -89,12 +93,52 @@ export default async function PublicLayout({ children, params }: { children: Rea
           </div>
         </div>
       </header>
-      <main className="mx-auto max-w-5xl space-y-8 px-4 py-6 sm:px-6">{children}</main>
+      <main className="mx-auto max-w-5xl space-y-8 px-4 py-6 sm:px-6">
+        <Podium tournamentId={t.id} completed={t.status === "COMPLETED"} tiebreak={moduleFor(t.sport, settingsOf(t) as never).tiebreak} />
+        {children}
+      </main>
       <footer className="border-t py-6 text-center text-xs text-muted-foreground">
         <Link href="/" className="inline-flex items-center gap-1.5 hover:text-foreground">
           Powered by <Logo className="gap-1 text-xs" markClassName="size-4" />
         </Link>
       </footer>
     </div>
+  );
+}
+
+async function Podium({
+  tournamentId,
+  completed,
+  tiebreak,
+}: {
+  tournamentId: string;
+  completed: boolean;
+  tiebreak?: (stageId: string) => Promise<Map<string, number>>;
+}) {
+  const ids = await podium(tournamentId, completed, tiebreak);
+  if (!ids.length) return null;
+  const teams = await prisma.team.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, logoUrl: true } });
+  const [champ, ...rest] = ids.map((id) => teams.find((x) => x.id === id)).filter((x) => !!x);
+  if (!champ) return null;
+  return (
+    <section className="flex flex-wrap items-center gap-4 rounded-2xl border border-primary/40 bg-primary/5 p-5">
+      <EntityAvatar src={champ.logoUrl} name={champ.name} className="size-14" />
+      <div className="min-w-0 flex-1">
+        <p className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-primary">
+          <Crown className="size-3.5" /> Champion
+        </p>
+        <p className="truncate font-heading text-2xl font-bold">{champ.name}</p>
+      </div>
+      {rest.length > 0 && (
+        <ol className="space-y-1 text-sm">
+          {rest.map((tm, i) => (
+            <li key={tm.id} className="flex items-center gap-2 text-muted-foreground">
+              <Medal className="size-3.5" /> <span className="w-6">{i === 0 ? "2nd" : "3rd"}</span>
+              <span className="text-foreground">{tm.name}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   );
 }
